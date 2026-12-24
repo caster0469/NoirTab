@@ -1,13 +1,28 @@
-import { type FormEvent, type KeyboardEvent as ReactKeyboardEvent, useEffect, useMemo, useRef, useState } from 'react'
-import { Cloud, Search, Settings } from 'lucide-react'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { Cloud, Settings } from 'lucide-react'
+import { BookmarkGrid } from './components/BookmarkGrid'
+import { BookmarkModal } from './components/BookmarkModal'
+import { SearchBar } from './components/SearchBar'
 import { resolveCommandInput } from './lib/search'
-import { getStorageBackend } from './lib/storage'
+import { getStorageBackend, getStorageItem, setStorageItem } from './lib/storage'
+import {
+  BOOKMARKS_STORAGE_KEY,
+  type Bookmark,
+  DEFAULT_BOOKMARKS,
+  isValidBookmarkArray,
+} from './types/bookmark'
 
 const DATE_FORMATTER = new Intl.DateTimeFormat('en-US', {
   weekday: 'short',
   month: 'short',
   day: 'numeric',
 })
+
+interface BookmarkModalState {
+  isOpen: boolean
+  mode: 'add' | 'edit'
+  bookmark: Bookmark | null
+}
 
 function formatClock(date: Date): string {
   const hours = String(date.getHours()).padStart(2, '0')
@@ -32,13 +47,43 @@ function isEditableTarget(target: EventTarget | null): boolean {
   )
 }
 
+function createBookmarkId(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID()
+  }
+  return `bm-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
+}
+
 export function App() {
   const [now, setNow] = useState<Date>(() => new Date())
   const [query, setQuery] = useState('')
+  const [bookmarks, setBookmarks] = useState<Bookmark[]>(DEFAULT_BOOKMARKS)
+  const [modalState, setModalState] = useState<BookmarkModalState>({
+    isOpen: false,
+    mode: 'add',
+    bookmark: null,
+  })
   const searchInputRef = useRef<HTMLInputElement>(null)
 
   const syncLabel = useMemo(() => {
     return getStorageBackend() === 'sync' ? 'Synced · Chrome' : 'Local'
+  }, [])
+
+  useEffect(() => {
+    let cancelled = false
+
+    void getStorageItem<unknown>(BOOKMARKS_STORAGE_KEY, DEFAULT_BOOKMARKS).then((stored) => {
+      if (cancelled) {
+        return
+      }
+      if (isValidBookmarkArray(stored)) {
+        setBookmarks(stored)
+      }
+    })
+
+    return () => {
+      cancelled = true
+    }
   }, [])
 
   useEffect(() => {
@@ -53,7 +98,7 @@ export function App() {
 
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.ctrlKey || event.metaKey || event.altKey) {
+      if (event.ctrlKey || event.metaKey || event.altKey || modalState.isOpen) {
         return
       }
 
@@ -67,21 +112,65 @@ export function App() {
     return () => {
       window.removeEventListener('keydown', handleKeyDown)
     }
-  }, [])
+  }, [modalState.isOpen])
 
-  const handleSearchSubmit = (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault()
+  const persistBookmarks = (next: Bookmark[]) => {
+    setBookmarks(next)
+    void setStorageItem(BOOKMARKS_STORAGE_KEY, next)
+  }
+
+  const handleSearchSubmit = () => {
     const targetUrl = resolveCommandInput(query)
     if (targetUrl) {
       window.location.assign(targetUrl)
     }
   }
 
-  const handleSearchKeyDown = (event: ReactKeyboardEvent<HTMLInputElement>) => {
-    if (event.key === 'Escape') {
-      event.preventDefault()
-      event.currentTarget.blur()
+  const handleOpenBookmark = (bookmark: Bookmark) => {
+    window.location.assign(bookmark.url)
+  }
+
+  const handleOpenAddModal = () => {
+    setModalState({ isOpen: true, mode: 'add', bookmark: null })
+  }
+
+  const handleOpenEditModal = (bookmark: Bookmark) => {
+    setModalState({ isOpen: true, mode: 'edit', bookmark })
+  }
+
+  const handleCloseModal = () => {
+    setModalState((prev) => ({ ...prev, isOpen: false }))
+  }
+
+  const handleSaveBookmark = (data: Omit<Bookmark, 'id'>, existingId?: string) => {
+    if (existingId) {
+      const next = bookmarks.map((item) =>
+        item.id === existingId ? { ...item, ...data } : item,
+      )
+      persistBookmarks(next)
+      return
     }
+
+    const next = [...bookmarks, { id: createBookmarkId(), ...data }]
+    persistBookmarks(next)
+  }
+
+  const handleDeleteBookmark = (id: string) => {
+    const next = bookmarks.filter((item) => item.id !== id)
+    persistBookmarks(next)
+  }
+
+  const handleReorderBookmarks = (fromId: string, toId: string) => {
+    const fromIndex = bookmarks.findIndex((item) => item.id === fromId)
+    const toIndex = bookmarks.findIndex((item) => item.id === toId)
+    if (fromIndex === -1 || toIndex === -1 || fromIndex === toIndex) {
+      return
+    }
+
+    const next = [...bookmarks]
+    const [moved] = next.splice(fromIndex, 1)
+    next.splice(toIndex, 0, moved)
+    persistBookmarks(next)
   }
 
   return (
@@ -124,45 +213,32 @@ export function App() {
             </p>
           </div>
 
-          <form
+          <SearchBar
+            inputRef={searchInputRef}
+            query={query}
+            onQueryChange={setQuery}
+            bookmarks={bookmarks}
             onSubmit={handleSearchSubmit}
-            className="w-full max-w-[560px]"
-            role="search"
-          >
-            <label className="flex h-11 w-full items-center gap-3 rounded-[6px] border border-noir-border bg-noir-surface px-3.5 transition-colors hover:border-noir-border-hover focus-within:border-noir-border-hover">
-              <Search
-                className="h-4 w-4 shrink-0 text-noir-muted"
-                strokeWidth={1.5}
-                aria-hidden="true"
-              />
-              <input
-                ref={searchInputRef}
-                type="text"
-                value={query}
-                onChange={(event) => setQuery(event.target.value)}
-                onKeyDown={handleSearchKeyDown}
-                placeholder="Search, URL, or g: / gh: / yt: / mdn:"
-                autoComplete="off"
-                spellCheck={false}
-                aria-label="Command search"
-                className="min-w-0 flex-1 bg-transparent text-sm text-noir-text placeholder:text-noir-muted focus:outline-none"
-              />
-              <kbd className="flex h-5 min-w-5 shrink-0 items-center justify-center rounded-[4px] border border-noir-border bg-noir-bg px-1.5 font-mono text-[11px] text-noir-muted">
-                /
-              </kbd>
-            </label>
-          </form>
+            onOpenBookmark={handleOpenBookmark}
+          />
 
-          <section
-            aria-label="Bookmarks"
-            className="flex min-h-[120px] w-full max-w-[560px] items-center justify-center rounded-[6px] border border-noir-border bg-noir-surface px-4 py-6"
-          >
-            <span className="font-mono text-[11px] tracking-[0.1em] text-noir-muted uppercase">
-              Bookmarks
-            </span>
-          </section>
+          <BookmarkGrid
+            bookmarks={bookmarks}
+            onAdd={handleOpenAddModal}
+            onEdit={handleOpenEditModal}
+            onReorder={handleReorderBookmarks}
+          />
         </div>
       </main>
+
+      <BookmarkModal
+        isOpen={modalState.isOpen}
+        mode={modalState.mode}
+        initialBookmark={modalState.bookmark}
+        onClose={handleCloseModal}
+        onSave={handleSaveBookmark}
+        onDelete={handleDeleteBookmark}
+      />
 
       <footer className="flex h-10 shrink-0 items-center justify-between border-t border-noir-border px-5">
         <span className="font-mono text-[11px] text-noir-muted">
