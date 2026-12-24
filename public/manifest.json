@@ -1,0 +1,11 @@
+{
+  "manifest_version": 3,
+  "name": "NoirTab",
+  "version": "0.1.0",
+  "description": "Minimal flat monochrome New Tab extension.",
+  "chrome_url_overrides": {
+    "newtab": "index.html"
+  },
+  "permissions": ["storage"],
+  "host_permissions": ["https://api.open-meteo.com/*"]
+}
